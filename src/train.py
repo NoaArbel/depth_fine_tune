@@ -15,7 +15,7 @@ from tqdm import tqdm
 from src.dataset import make_splits
 from src.eval import abs_rel, rmse, threshold_accuracy
 from src.model import load_model_with_lora
-from src.utils import align_scale_shift, setup_logging, visualize_depth_predictions
+from src.utils import align_prediction, setup_logging, visualize_depth_predictions
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +75,8 @@ def train_one_epoch(model, loader: DataLoader, optimizer, scheduler, device: str
 
 
 @torch.no_grad()
-def evaluate(model, loader: DataLoader, device: str) -> dict:
+def evaluate(model, loader: DataLoader, device: str, pred_space: str = "depth") -> dict:
+    ''' pred_space: "depth" for fine-tuned models, "disparity" for the pretrained baseline '''
     model.eval()
     all_metrics: list[dict] = []
 
@@ -98,8 +99,7 @@ def evaluate(model, loader: DataLoader, device: str) -> dict:
                 align_corners=False,
             ).squeeze().numpy()
 
-            pred_aligned = align_scale_shift(pred, gt)
-            pred_aligned = np.clip(pred_aligned, 0, None)
+            pred_aligned = align_prediction(pred, gt, pred_space)
 
             all_metrics.append({
                 "abs_rel": abs_rel(pred_aligned, gt),
@@ -192,11 +192,12 @@ def run_baseline(
     model = model.to(device)
 
     test_loader = DataLoader(test_ds, batch_size=cfg.training.batch_size, shuffle=False, num_workers=2)
-    test_metrics = evaluate(model, test_loader, device)
+    # the pretrained model outputs inverse depth, so it is aligned in inverse space
+    test_metrics = evaluate(model, test_loader, device, pred_space="disparity")
     logger.info("Baseline test metrics: %s", test_metrics)
 
     vis_dir = project_root / "results" / "visual"
-    visualize_depth_predictions(model, test_ds, device, vis_dir, "baseline")
+    visualize_depth_predictions(model, test_ds, device, vis_dir, "baseline", pred_space="disparity")
     logger.info("Saved baseline visual samples to %s", vis_dir)
 
     return {"name": "baseline", "test_metrics": test_metrics}

@@ -11,6 +11,8 @@ Split the data to train (70%) validation (15%) and test (15%)
 We run the model the test set.
 Before computing metrics, predicted and GT depth are aligned to exclude scale and shift from the calculations and standardize everything to a unified measure. following https://huggingface.co/blog/Isayoften/monocular-depth-estimation-guide
 
+The pre-trained model outputs inverse depth (disparity), so it is aligned in inverse space, as in MiDaS: scale and shift are fitted against 1/GT, and the result is inverted back to depth. The fine-tuned models are trained to output depth directly, so they are aligned in depth space. `notebooks/eval_baseline.ipynb` runs only this baseline evaluation (inference, no training).
+
 ### Metrics
 * absRel - Absolute Relative Error - measuring how much the predicted distances differ from the true ones on average in percentage terms
 * rmse - Root Mean Square Error
@@ -124,10 +126,27 @@ Example:
 {
     "name": "lr1e-4_r16_hybrid_e10",
     "overrides": {
-        "training": {"learning_rate": 1e-4, "epochs": 10, "batch_size": 4},
-        "lora": {"r": 16, "lora_alpha": 32, "target_modules": ["query", "value"], "lambda_grad": 0.0},
-        "decoder": {"unfreeze": ["head", "neck.convs"], "lr": 1e-5}
+       
     },
 }
 
+## Results
+
+Name                                LoRA-LR LoRA r Head_LR Grad λ  Batch      abs_rel     rmse      delta1
+-------------------------------------------------------------------------------------------------------------
+lr3e-4_r16_hybrid_e10_hlr3e-5-grad  3e-4     16    3e-5     0.1     4       0.2073      12.9782     0.7841
+lr3e-4_r16_hybrid_e10               3e-4     16    1e-5     0.0     4       0.2211      13.5013     0.7641
+lr3e-4_r16_hybrid_e5_hlr3e-5        3e-4     16    3e-5     0.0     4       0.2311      13.8399     0.7463
+lr1e-4_r16_hybrid_e10               1e-4     16    1e-5     0.0     4       0.2386      13.7745     0.7294
+lr3e-4_r16_hybrid_e5_hlr3e-5-grad                           0.1             0.2472      13.9715     0.7174
+Baseline                        -       -       -       -               1.0883      28.1304     0.1298
+
+We can imidietly see that the first eperiment (1e-4 LR) has better metrices than LoRA adapter only fine-tuning. This show us that the essmption that the new domain is fundamently diferr from the original training set is correct. Even though we only fine tune a small part of the decoder, the gain is significant: much smaller RMSE and much larger /delta1 score.
+
+With larger lr for lora adaptor, we got even better results. with higher LR for the head layers, we got improvement over the base even with half the epochs.
+
+### visusal resutls
+The impovemnt is mainly in the homogenious parts (surfaces, roads) of the images, while the fine details are being blured. A test with grad lamda higher then 0.0 should test if we can do better on the egdes.
+
+more params to fine tune - less epoch?
 

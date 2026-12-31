@@ -8,6 +8,9 @@ import torch.nn.functional as F
 from PIL import Image
 
 
+MAX_DEPTH = 125.0  # depth cap of the AirSim dataset, in GT units
+
+
 def setup_logging(level: int = logging.INFO) -> None:
     """Configure root logging once (safe to call from scripts or notebooks)."""
     root = logging.getLogger()
@@ -29,6 +32,7 @@ def visualize_depth_predictions(
     save_dir: Path,
     prefix: str,
     n: int = 5,
+    pred_space: str = "depth",
 ) -> None:
     save_dir = Path(save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
@@ -51,8 +55,7 @@ def visualize_depth_predictions(
                 align_corners=False,
             ).squeeze().numpy()
 
-            pred_aligned = align_scale_shift(pred_np, gt)
-            pred_aligned = np.clip(pred_aligned, 0, None)
+            pred_aligned = align_prediction(pred_np, gt, pred_space)
 
             error = np.zeros_like(gt)
             mask = gt > 0
@@ -94,8 +97,8 @@ def align_scale_shift(pred: np.ndarray, gt: np.ndarray) -> np.ndarray:
     Least-squares scale+shift alignment: fit  pred_aligned = scale * pred + shift
     so that pred_aligned matches gt in a least-squares sense.
 
-    Depth Anything V2 outputs affine-invariant (relative) depth, so this alignment
-    is required before computing AbsRel or RMSE against metric ground truth.
+    pred and gt must be in the same space (both depth or both inverse depth).
+    For a model that outputs inverse depth, use align_disparity_to_depth.
     """
     mask = gt > 0
     p = pred[mask].reshape(-1, 1)
@@ -104,3 +107,33 @@ def align_scale_shift(pred: np.ndarray, gt: np.ndarray) -> np.ndarray:
     result, _, _, _ = np.linalg.lstsq(A, g, rcond=None)
     scale, shift = float(result[0]), float(result[1])
     return pred * scale + shift
+
+
+def align_disparity_to_depth(pred: np.ndarray, gt: np.ndarray, max_depth: float = MAX_DEPTH) -> np.ndarray:
+    """
+    MiDaS-style alignment for models that output relative inverse depth (disparity),
+    such as the pretrained Depth Anything V2: fit  scale * pred + shift  to 1 / gt
+    by least squares, then invert the result back to depth.
+
+    Aligned disparity is floored at 1 / max_depth, so zero or negative values
+    (typically sky) become max_depth instead of infinity or a negative depth.
+    """
+    mask = gt > 0
+    gt_disparity = np.zeros(gt.shape, dtype=np.float64)
+    gt_disparity[mask] = 1.0 / gt[mask]  # invalid pixels stay 0 and are ignored by the fit
+    disparity = align_scale_shift(pred.astype(np.float64), gt_disparity)
+    return (1.0 / np.maximum(disparity, 1.0 / max_depth)).astype(np.float32)
+
+
+def align_prediction(pred: np.ndarray, gt: np.ndarray, pred_space: str = "depth") -> np.ndarray:
+    """
+    Align a raw prediction to metric GT depth, in the space the model predicts in.
+
+    "depth":     models fine-tuned here (the training loss compares pred to depth directly)
+    "disparity": the pretrained Depth Anything V2 baseline (relative inverse depth)
+    """
+    if pred_space == "depth":
+        return np.clip(align_scale_shift(pred, gt), 0, None)
+    if pred_space == "disparity":
+        return align_disparity_to_depth(pred, gt)
+    raise ValueError(f"pred_space must be 'depth' or 'disparity', got {pred_space!r}")
